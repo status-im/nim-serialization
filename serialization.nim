@@ -30,7 +30,11 @@ proc readValue*(
     reader: var auto, T: type
 ): T {.raises: [SerializationError, IOError], noxcannotraisey, noproveinit.} =
   mixin readValue
-  reader.readValue(result)
+  # Decode into a local so `result` owns nothing if `readValue` raises:
+  # Nim 2.4 `cpp --mm:orc` would otherwise destroy it twice.
+  var value: T
+  reader.readValue(value)
+  move(value)
 
 macro unpeel(t: untyped): untyped =
   # strip typedesc from typedesc[T] - this is a backwards-compatibility hack for
@@ -75,7 +79,10 @@ template decodeImpl[InputType](
       # faststreams may be reading from a file or a network device.
       {.noSideEffect.}:
         var reader = unpackForwarded(init, [ReaderType, stream], params)
-        reader.readValue(result)
+        # See `readValue` above: never leave `result` owning data on a raise.
+        var value: unpeel(RecordType)
+        reader.readValue(value)
+        result = move(value)
     except IOError:
       raiseAssert "memory input doesn't raise IOError"
 
