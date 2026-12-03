@@ -13,6 +13,13 @@ type
 
   Distinct = distinct TestObj
 
+  # Larger than two registers, so it is returned through memory.
+  PartialObj = object
+    count: int
+    values: seq[int]
+
+  PartialReader = object
+
 proc readValue(r: XyzReader, value: var TestObj) =
   value.number = 13
 
@@ -21,6 +28,20 @@ proc init(T: type XyzReader, stream: InputStream): T =
 
 serializationFormat Xyz
 Xyz.setReader XyzReader
+
+# Fills heap-owning fields, then fails, like a decoder hitting truncated input.
+proc readValue(
+    r: PartialReader, value: var PartialObj
+) {.raises: [SerializationError].} =
+  value.count = 1
+  value.values.add 1
+  raise newException(SerializationError, "truncated")
+
+proc init(T: type PartialReader, stream: InputStream): T =
+  PartialReader()
+
+serializationFormat Partial
+Partial.setReader PartialReader
 
 serializationFormat Abc
 serializationFormat Def
@@ -45,6 +66,16 @@ suite "object serialization":
       i += 1
     discard Xyz.decode(myInput().toOpenArrayByte(0, -1), someType())
     check i == 1
+
+  test "failed decode leaves no partially filled result behind":
+    # https://github.com/nim-lang/Nim/issues/26864: on Nim 2.4 `cpp --mm:orc`,
+    # a raise after `result` owns heap data freed it twice.
+    for _ in 0 ..< 3:
+      expect SerializationError:
+        discard Partial.decode("", PartialObj)
+      var r: PartialReader
+      expect SerializationError:
+        discard r.readValue(PartialObj)
 
   test "serializesAsBase picks up base serializer":
     let z = Xyz.decode("", Distinct)
